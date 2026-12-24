@@ -38,14 +38,14 @@ impl Default for CommentPrefix {
 /// `may_have_editor` is false when Git told the hook that it did not launch an
 /// editor. Git then adds no comments to the file and keeps the ones it finds.
 /// That signal, `GIT_EDITOR=:`, is also a setting people use to accept the
-/// prepared message unchanged, so a file that holds Git's own comment block
-/// counts as edited either way.
+/// prepared message unchanged, so a file that holds Git's own comments counts
+/// as edited either way.
 pub fn clean(raw: &str, cleanup: Cleanup, prefix: &CommentPrefix, may_have_editor: bool) -> String {
     let prefix = match prefix {
         CommentPrefix::Fixed(prefix) => prefix,
         CommentPrefix::Auto => detect_prefix(raw),
     };
-    let used_editor = may_have_editor || has_git_comment_block(raw, prefix);
+    let used_editor = may_have_editor || has_git_comments(raw, prefix);
 
     let message = if used_editor {
         before_scissors(raw, prefix)
@@ -63,54 +63,49 @@ pub fn clean(raw: &str, cleanup: Cleanup, prefix: &CommentPrefix, may_have_edito
 }
 
 /// Work out which prefix Git chose from the comments it wrote.
-///
-/// The cut line gives it away. Without one, Git's comments end the file.
 fn detect_prefix(raw: &str) -> &'static str {
-    let candidate = |line: &str| {
-        AUTO_PREFIXES.into_iter().find(|prefix| {
-            line.strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
-        })
-    };
-
-    raw.lines()
-        .find(|line| line.ends_with(SCISSORS))
-        .or_else(|| raw.lines().rfind(|line| !line.trim().is_empty()))
-        .and_then(candidate)
+    AUTO_PREFIXES
+        .into_iter()
+        .find(|prefix| has_git_comments(raw, prefix))
         .unwrap_or("#")
 }
 
 /// Return whether the file holds the comments Git writes for an editor.
 ///
-/// Their text is translated, but Git always separates their paragraphs with a
-/// line that holds only the prefix. The cut line serves when `--cleanup` or
-/// the configuration leaves the other comments out.
-fn has_git_comment_block(raw: &str, prefix: &str) -> bool {
-    if before_scissors(raw, prefix).len() < raw.len() {
-        return true;
-    }
+/// These are either a cut line or the hint that lines starting with `'#'` will
+/// be ignored. The hint is translated, but it always quotes the prefix, and a
+/// line that holds only the prefix always follows it.
+fn has_git_comments(raw: &str, prefix: &str) -> bool {
+    let comments = || raw.lines().filter_map(|line| line.strip_prefix(prefix));
 
-    raw.lines()
-        .rev()
-        .skip_while(|line| line.is_empty())
-        .take_while(|line| line.starts_with(prefix))
-        .any(|line| line == prefix)
+    before_scissors(raw, prefix).len() < raw.len()
+        || (comments().any(|comment| quotes(comment, prefix)) && comments().any(str::is_empty))
+}
+
+/// Return whether `prefix` stands between two punctuation characters.
+fn quotes(comment: &str, prefix: &str) -> bool {
+    let is_quote =
+        |character: Option<char>| character.is_some_and(|c| !c.is_alphanumeric() && c != ' ');
+
+    comment.match_indices(prefix).any(|(start, _)| {
+        is_quote(comment[..start].chars().next_back())
+            && is_quote(comment[start + prefix.len()..].chars().next())
+    })
 }
 
 /// Drop the cut line and the diff `git commit --verbose` puts below it.
+///
+/// Git explains its cut line in a comment on the next line. Without that, the
+/// line is part of the message.
 fn before_scissors<'a>(raw: &'a str, prefix: &str) -> &'a str {
-    let mut offset = 0;
-    for line in raw.split_inclusive('\n') {
-        let is_cut = line
-            .strip_suffix('\n')
-            .and_then(|line| line.strip_prefix(prefix))
-            .is_some_and(|rest| rest == SCISSORS);
-        if is_cut {
-            return &raw[..offset];
-        }
-        offset += line.len();
-    }
-    raw
+    let cut_line = format!("{prefix}{SCISSORS}\n");
+    let explained = format!("{cut_line}{prefix} ");
+
+    let is_line_start = |start: &usize| *start == 0 || raw[..*start].ends_with('\n');
+    raw.match_indices(&explained)
+        .map(|(start, _)| start)
+        .find(is_line_start)
+        .map_or(raw, |start| &raw[..start])
 }
 
 /// `git stripspace`: drop comment lines, trailing whitespace, blank lines at
@@ -124,7 +119,7 @@ fn strip_space(message: &str, comment_prefix: Option<&str>) -> String {
             continue;
         }
 
-        let line = line.trim_end_matches([' ', '\t', '\r', '\x0b', '\x0c']);
+        let line = line.trim_end_matches([' ', '\t', '\r']);
         if line.is_empty() {
             blank_pending = true;
             continue;
@@ -145,7 +140,8 @@ mod tests {
     use super::*;
 
     const EDITED: &str = "feat: add x  \n\n\n#12 is gone\nbody\n\n\
-        # Please enter the commit message for your changes.\n#\n# On branch main\n\
+        # Please enter the message. Lines starting\n# with '#' will be ignored.\n#\n\
+        # On branch main\n\
         # ------------------------ >8 ------------------------\n\
         # Do not modify or remove the line above.\ndiff --git a/a b/a\n+x\n";
 
@@ -171,6 +167,21 @@ mod tests {
             "feat: add x\n\n#123 body\n# note\n"
         );
         assert_eq!(clean(raw, Cleanup::Default, &hash(), true), "feat: add x\n");
+    }
+
+    #[test]
+    fn comments_that_git_did_not_write_are_kept_without_an_editor() {
+        let cut = format!("feat: add x\n\n#{SCISSORS}\nbody\n");
+
+        for raw in ["feat: add x\n\n# Heading\n#\n# See '#12'\n", &cut] {
+            assert_eq!(clean(raw, Cleanup::Default, &hash(), false), raw);
+        }
+    }
+
+    #[test]
+    fn form_feeds_are_not_trailing_whitespace_to_git() {
+        let raw = "feat: add x\n\nbody\x0c\nmore\x0b\n";
+        assert_eq!(clean(raw, Cleanup::Default, &hash(), false), raw);
     }
 
     #[test]
@@ -204,13 +215,24 @@ mod tests {
 
     #[test]
     fn automatic_comment_prefix_is_read_from_the_file() {
-        let raw = "feat: add x\n\n#123 body\n\n; Please enter\n;\n; On branch main\n";
+        let hint = "feat: add x\n\n#123 body\n\n; Lines starting with ';'\n;\n; On main\n";
         let cut = format!("feat: add x\n\n#123 body\n;{SCISSORS}\n; Do not\ndiff\n");
-        for raw in [raw, &cut] {
+        for raw in [hint, &cut] {
             assert_eq!(
                 clean(raw, Cleanup::Default, &CommentPrefix::Auto, true),
                 "feat: add x\n\n#123 body\n"
             );
         }
+
+        let without_comments = "feat: add x\n\n! note\n";
+        assert_eq!(
+            clean(
+                without_comments,
+                Cleanup::Default,
+                &CommentPrefix::Auto,
+                true
+            ),
+            without_comments
+        );
     }
 }

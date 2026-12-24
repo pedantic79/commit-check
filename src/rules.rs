@@ -366,7 +366,7 @@ impl Checker<'_> {
 
     /// Report a sentence that ends early on its line and is followed by more
     /// prose. That is either two paragraphs or one that needs reflowing.
-    fn check_paragraph_breaks(&mut self, body: &Body<'_>, lines: &[&str], first_number: usize) {
+    fn check_paragraph_breaks(&mut self, body: &Body, lines: &[&str], first_number: usize) {
         for (index, pair) in lines.windows(2).enumerate() {
             let next_word = pair[1].split_whitespace().next().unwrap_or_default();
             let joined_length = pair[0].chars().count() + 1 + next_word.chars().count();
@@ -392,7 +392,7 @@ impl Checker<'_> {
     }
 
     /// Report the first run of one-line fragments that should be a list.
-    fn check_loose_lines(&mut self, body: &Body<'_>, lines: &[&str], first_number: usize) {
+    fn check_loose_lines(&mut self, body: &Body, lines: &[&str], first_number: usize) {
         let loose_run = body
             .blocks
             .chunk_by(|left, right| is_fragment(left, lines) && is_fragment(right, lines))

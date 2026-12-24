@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::error::ErrorKind as UsageError;
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use commit_check::cleanup;
 use commit_check::config::Config;
 
@@ -22,16 +23,17 @@ use crate::report::Checked;
 /// Exits with 0 when every message passes, 1 when one does not, and 2 on
 /// usage, configuration and Git errors.
 #[derive(Parser)]
-#[command(version, args_conflicts_with_subcommands = true)]
+#[command(version)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
 
     /// Revision to check, or a range such as main..HEAD
     ///
-    /// A single revision such as HEAD~2 is one commit, not its history.
-    #[arg(value_name = "REV", default_value = "HEAD")]
-    revision: String,
+    /// A single revision such as HEAD~2 is one commit, not its history. The
+    /// default is HEAD.
+    #[arg(value_name = "REV")]
+    revision: Option<String>,
 
     /// Check the message in a file
     #[arg(short, long, value_name = "FILE", conflicts_with_all = ["revision", "stdin", "all"])]
@@ -67,8 +69,27 @@ enum Format {
     Json,
 }
 
+impl Cli {
+    /// Reject a message source given together with a command. Clap can only
+    /// reject every option, which would include `--format`.
+    fn check_conflicts(&self) {
+        let has_source = self.revision.is_some() || self.file.is_some() || self.stdin || self.all;
+        if self.command.is_some() && has_source {
+            Self::command()
+                .error(
+                    UsageError::ArgumentConflict,
+                    "a command cannot be combined with REV, --file, --stdin or --all",
+                )
+                .exit();
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
+    let cli = Cli::parse();
+    cli.check_conflicts();
+
+    match run(&cli) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(error) => {
@@ -101,7 +122,11 @@ fn run(cli: &Cli) -> Result<bool> {
             vec![Checked::new("STDIN", &message, false, &config)]
         }
         None => match &cli.file {
-            Some(file) => vec![Checked::new("FILE", &read(file)?, false, &config)],
+            Some(file) => {
+                let message = read(file)?;
+                let message = String::from_utf8_lossy(&message);
+                vec![Checked::new("FILE", &message, false, &config)]
+            }
             None => check_commits(cli, repo.as_ref(), &config)?,
         },
     };
@@ -118,6 +143,10 @@ fn run(cli: &Cli) -> Result<bool> {
 
 fn check_hook(file: &Path, repo: Option<&Repo>, config: &Config) -> Result<Checked> {
     let raw = read(file)?;
+    let raw = match repo {
+        Some(repo) => repo.decode_message(&raw),
+        None => String::from_utf8_lossy(&raw).into_owned(),
+    };
 
     // Git tells the hook that it did not launch an editor with this value.
     let may_have_editor = std::env::var_os("GIT_EDITOR").is_none_or(|editor| editor != ":");
@@ -134,7 +163,7 @@ fn check_commits(cli: &Cli, repo: Option<&Repo>, config: &Config) -> Result<Vec<
     let ids = if cli.all {
         repo.all_commits()?
     } else {
-        repo.select_commits(&cli.revision)?
+        repo.select_commits(cli.revision.as_deref().unwrap_or("HEAD"))?
     };
 
     ids.into_iter()
@@ -150,9 +179,8 @@ fn check_commits(cli: &Cli, repo: Option<&Repo>, config: &Config) -> Result<Vec<
         .collect()
 }
 
-fn read(file: &Path) -> Result<String> {
-    let bytes = fs::read(file).with_context(|| format!("cannot read '{}'", file.display()))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+fn read(file: &Path) -> Result<Vec<u8>> {
+    fs::read(file).with_context(|| format!("cannot read '{}'", file.display()))
 }
 
 /// Write to standard output. A reader that stops early is not an error.
@@ -172,7 +200,6 @@ fn print(output: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn command_line_definition_is_valid() {

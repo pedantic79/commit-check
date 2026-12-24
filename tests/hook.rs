@@ -86,13 +86,21 @@ fn violations_stop_the_commit() {
 fn hash_lines_are_checked_when_git_keeps_them() {
     let sandbox = repo_with_hook("");
     let kept = "feat: add x\n\n#123 is fixed";
-    let long = format!("{kept}\n#124 {}", "a".repeat(80));
+    let long = "a".repeat(80);
 
-    let rejected = sandbox.try_git(&["commit", "-m", &long], &[]);
+    // Neither a line with only `#` nor a cut line shows that Git used an editor.
+    for body in [
+        format!("#124 {long}"),
+        format!("#\n# {long}"),
+        format!("# ------------------------ >8 ------------------------\n{long}"),
+    ] {
+        let message = format!("{kept}\n{body}");
+        let rejected = sandbox.try_git(&["commit", "-m", &message], &[]);
+        assert_eq!(rejected.code, 1, "{body}: {rejected:?}");
+        assert!(rejected.stderr.contains("body-line-length"), "{rejected:?}");
+    }
+
     let accepted = sandbox.try_git(&["commit", "-m", kept], &[]);
-
-    assert_eq!(rejected.code, 1, "{rejected:?}");
-    assert!(rejected.stderr.contains("Body line 4"), "{rejected:?}");
     assert_eq!(accepted.code, 0, "{accepted:?}");
     assert_eq!(last_message(&sandbox), kept);
 }
@@ -127,6 +135,19 @@ fn comment_character_and_cleanup_mode_are_read_from_git() {
         assert_eq!(run.code, 0, "{setting}: {run:?}");
         assert_eq!(last_message(&sandbox), text.trim_end(), "{setting}");
     }
+}
+
+#[test]
+fn messages_are_decoded_as_git_will_read_them() {
+    let sandbox = repo_with_hook("");
+    sandbox.git(&["config", "i18n.commitEncoding", "Shift_JIS"]);
+    // 50 characters in 100 bytes.
+    let message = [b"feat: add x\n\n", b"\x93\xfa".repeat(50).as_slice()].concat();
+    fs::write(sandbox.dir().join("message.txt"), message).unwrap();
+
+    let run = sandbox.try_git(&["commit", "--file=message.txt"], &[]);
+
+    assert_eq!(run.code, 0, "{run:?}");
 }
 
 #[test]

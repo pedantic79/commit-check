@@ -105,6 +105,21 @@ fn a_single_revision_selects_one_commit() {
 }
 
 #[test]
+fn the_boundary_of_a_shallow_clone_has_no_parents() {
+    let sandbox = graph();
+    let url = format!("file://{}", sandbox.dir().display());
+    sandbox.git(&["clone", "--quiet", "--depth=1", &url, "shallow"]);
+    let shallow = sandbox.dir().join("shallow");
+
+    let parents = sandbox.check_in(&shallow, &["HEAD^@"]);
+    let without_parent = sandbox.check_in(&shallow, &["HEAD^-"]);
+
+    assert_eq!(parents.code, 0, "{parents:?}");
+    assert_eq!(parents.stdout, "No commits found to check.\n");
+    assert_eq!(without_parent.code, 2, "{without_parent:?}");
+}
+
+#[test]
 fn invalid_revisions_are_errors() {
     let sandbox = graph();
 
@@ -258,18 +273,29 @@ fn all_covers_only_branches_tags_and_remotes() {
         }
     }
     sandbox.git(&["checkout", "--quiet", "main"]);
-    // A tag of a tree, and a remote HEAD whose branch is gone.
+    // A tag of a tree, and remote HEADs that lead to a branch that is gone.
     sandbox.git(&["tag", "tree", "main^{tree}"]);
-    sandbox.git(&[
-        "symbolic-ref",
-        "refs/remotes/origin/HEAD",
-        "refs/remotes/origin/old",
-    ]);
+    for (name, target) in [("alias", "old"), ("HEAD", "alias")] {
+        let [name, target] = [name, target].map(|name| format!("refs/remotes/origin/{name}"));
+        sandbox.git(&["symbolic-ref", &name, &target]);
+    }
 
     let run = sandbox.check(&["--all", "--format", "json"]);
 
     assert_eq!(run.code, 1);
     assert_eq!(run.sources(), expected);
+}
+
+#[test]
+fn all_is_an_error_when_references_cannot_be_read() {
+    let sandbox = Sandbox::new();
+    sandbox.git(&["init", "--quiet", "--ref-format=reftable"]);
+    sandbox.commit("wrong", 1);
+
+    let run = sandbox.check(&["--all"]);
+
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(run.stderr.contains("reftable"), "{run:?}");
 }
 
 #[test]

@@ -179,9 +179,7 @@ fn ported_cases_give_the_same_result_in_every_input_mode() {
 
         let runs = [
             sandbox.check(&["--file", "message.txt", "--format", "json"]),
-            sandbox.check(&["-f", "message.txt", "--format", "json"]),
             sandbox.check_stdin(message, &["--stdin", "--format", "json"]),
-            sandbox.check_stdin(message, &["-s", "--format", "json"]),
         ];
 
         for run in runs {
@@ -189,6 +187,23 @@ fn ported_cases_give_the_same_result_in_every_input_mode() {
             assert_eq!(run.code, i32::from(!expected.is_empty()), "{name}");
         }
     }
+}
+
+#[test]
+fn options_have_short_forms_and_go_before_or_after_a_command() {
+    let sandbox = Sandbox::new();
+    sandbox.write("message.txt", "wrong\n");
+
+    for arguments in [
+        &["-f", "message.txt"][..],
+        &["-s"],
+        &["--format", "json", "hook", "message.txt"],
+        &["hook", "message.txt", "--format", "json"],
+    ] {
+        let run = sandbox.check_stdin("wrong\n", arguments);
+        assert_eq!(run.code, 1, "{arguments:?}: {run:?}");
+    }
+    assert!(sandbox.check(&["--format", "json", "rules"]).json()["rules"].is_array());
 }
 
 // Fix 1
@@ -223,6 +238,7 @@ fn a_url_that_cannot_be_wrapped_may_exceed_the_limit() {
 fn short_paragraphs_and_code_blocks_are_accepted() {
     for body in [
         "Fix the parser\n\nUpdate the docs",
+        "Run the tests\n\n    go test ./...\n    go vet ./...\n\nThen commit",
         "First point made.\n\nSecond point made.\n\nThird point made.",
         "Run the tests\n\n    cargo test\n\nThen the linter\n\n\tcargo clippy\n\nDone",
         "Two things changed:\n\n- one\n- two\n\nBoth are safe\n\nBoth are tested",
@@ -259,6 +275,10 @@ fn any_git_trailer_is_a_footer() {
     // Trailers that end like sentences are not paragraphs without a break.
     let trailers = "Tested-on: macOS etc.\nLink: https://example.com/a";
     assert!(violations(&with_body(trailers)).is_empty());
+
+    // Git also finds trailers after prose, if it wrote one of them itself.
+    let mixed = "Free-form note.\nTested-on: Linux\nSigned-off-by: A <a@example.com>";
+    assert!(violations(&with_body(mixed)).is_empty());
 }
 
 #[test]
@@ -377,6 +397,8 @@ fn usage_errors_exit_with_2() {
         &["--all", "HEAD"],
         &["--stdin", "HEAD"],
         &["hook"],
+        &["--stdin", "rules"],
+        &["HEAD", "rules"],
         &["hook", "missing.txt"],
     ] {
         let run = sandbox.check(arguments);

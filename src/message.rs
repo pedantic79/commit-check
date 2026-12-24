@@ -26,17 +26,24 @@ pattern!(
 );
 
 // Any trailer, which counts only in the closing paragraphs. Git separates the
-// token with a colon. Conventional Commits also allows ` #`.
+// token with a colon. Issue references such as `Closes #12` do without one.
 pattern!(
     TRAILER,
-    r"^(?:(?:BREAKING CHANGE|[A-Za-z0-9-]+)(?:[ \t]*:| #[0-9])|\(cherry picked from commit )"
+    r"^(?:(?:BREAKING CHANGE|[A-Za-z0-9-]+)[ \t]*:|[A-Za-z0-9-]+ #[0-9]+(?:, (?:[A-Za-z]+ )?#[0-9]+)*\s*$|\(cherry picked from commit )"
+);
+
+// Trailers that Git writes itself. One of them is enough for Git to find
+// trailers in a closing paragraph that is up to three quarters prose.
+pattern!(
+    GIT_TRAILER,
+    r"^(?:Signed-off-by: |\(cherry picked from commit )"
 );
 
 // What has to stay on the same line as a URL: indentation, a list marker, and
 // a label such as `Refs:` or `[1]`.
 pattern!(
     URL_PREFIX,
-    r"^\s*(?:(?:[-*+^]|[0-9]+[.)])\s+)?(?:(?:\[[^\]]+\]:?|BREAKING CHANGE:|[A-Za-z0-9-]+:)\s+)?"
+    r"^\s*(?:(?:[-*+^]|[0-9]+[.)])\s+)?(?:(?:\[[^\]\s]+\]:?|BREAKING CHANGE:|[A-Za-z0-9-]+:)\s+)?"
 );
 
 // `git merge` and `git pull` build the title in `fmt-merge-msg`: quoted names
@@ -46,16 +53,14 @@ pattern!(MERGE_SUBJECT, {
     const KIND: &str = "(?:(?:remote-tracking )?branch(?:es)?|tags?|commits?)";
 
     let names = format!("{KIND} {NAME}(?:(?:, | and ){NAME})*");
-    let source = format!("(?:HEAD|{names})(?:, {names})*(?: of .+?)?");
-    format!("^Merge {source}(?:; {source})*(?: into .+| as '.+')?$")
+    let source = format!("(?:HEAD of .+?|(?:HEAD, )?{names}(?:, {names})*(?: of .+?)?)");
+    format!("^Merge {source}(?:; {source})*(?: into \\S+| as '.+')?$")
 });
 
-// `git pull <location>` without a branch names only the location.
-pattern!(
-    MERGE_LOCATION,
-    r"^Merge (?:(?:\.{0,2}/|[A-Za-z][A-Za-z0-9+.-]*://).*|\S+(?::|/)\S+(?: into .+)?)$"
-);
-pattern!(MERGE_PULL_REQUEST, r"^Merge pull request #[0-9]+ ");
+// `git pull <location>` without a branch names only the location. A location
+// without a slash or a colon, or with a space, looks like prose.
+pattern!(MERGE_LOCATION, r"^Merge \S*[:/]\S+(?: into \S+)?$");
+pattern!(MERGE_PULL_REQUEST, r"^Merge pull request #[0-9]+ from \S+$");
 
 pattern!(AUTOSQUASH_SUBJECT, r"^(?:fixup|squash|amend)! ");
 pattern!(REVERT_SUBJECT, r#"^(?:Revert|Reapply) ".+"$"#);
@@ -123,7 +128,7 @@ pub enum BlockKind {
     Prose,
     List,
     Footer,
-    /// Every line is indented, as in a Markdown code block.
+    /// Every line is indented by a tab or at least two spaces, like code.
     Indented,
 }
 
@@ -135,48 +140,46 @@ pub struct Block {
 }
 
 /// The body of a message, divided into paragraphs.
-pub struct Body<'a> {
-    lines: &'a [&'a str],
+pub struct Body {
     pub blocks: Vec<Block>,
-    /// Where the closing trailer paragraphs start.
-    trailers_start: usize,
+    is_prose: Vec<bool>,
 }
 
-impl<'a> Body<'a> {
-    pub fn new(lines: &'a [&'a str]) -> Self {
+impl Body {
+    pub fn new(lines: &[&str]) -> Self {
         let ranges = paragraphs(lines);
-        let trailers_start = ranges
+        let closing_blocks = ranges
             .iter()
             .rev()
             .take_while(|range| is_trailer_block(&lines[(*range).clone()]))
-            .last()
-            .map_or(lines.len(), |range| range.start);
+            .count();
+        let trailers_start = ranges.len() - closing_blocks;
+        let last = ranges.len().saturating_sub(1);
 
-        let blocks = ranges
-            .into_iter()
-            .map(|range| Block {
-                kind: if range.start >= trailers_start {
-                    BlockKind::Footer
-                } else {
-                    block_kind(&lines[range.clone()])
-                },
-                lines: range,
-            })
-            .collect();
+        let mut is_prose = vec![false; lines.len()];
+        let mut blocks = Vec::with_capacity(ranges.len());
+        for (index, range) in ranges.into_iter().enumerate() {
+            let block = &lines[range.clone()];
+            let kind = if index >= trailers_start {
+                BlockKind::Footer
+            } else {
+                block_kind(block)
+            };
 
-        Self {
-            lines,
-            blocks,
-            trailers_start,
+            if index < trailers_start && kind != BlockKind::Indented {
+                let has_trailers = index == last && is_mixed_trailer_block(block);
+                for (is_prose, line) in is_prose[range.clone()].iter_mut().zip(block) {
+                    *is_prose = is_prose_line(line) && !(has_trailers && TRAILER.is_match(line));
+                }
+            }
+            blocks.push(Block { kind, lines: range });
         }
+
+        Self { blocks, is_prose }
     }
 
     pub fn is_prose_line(&self, index: usize) -> bool {
-        let line = self.lines[index];
-        index < self.trailers_start
-            && !line.trim().is_empty()
-            && !LIST_ITEM.is_match(line)
-            && !is_footer_line(line)
+        self.is_prose[index]
     }
 }
 
@@ -200,11 +203,18 @@ fn block_kind(lines: &[&str]) -> BlockKind {
         BlockKind::List
     } else if is_footer_line(lines[0]) {
         BlockKind::Footer
-    } else if lines.iter().all(|line| line.starts_with([' ', '\t'])) {
+    } else if lines
+        .iter()
+        .all(|line| line.starts_with('\t') || line.starts_with("  "))
+    {
         BlockKind::Indented
     } else {
         BlockKind::Prose
     }
+}
+
+fn is_prose_line(line: &str) -> bool {
+    !line.trim().is_empty() && !LIST_ITEM.is_match(line) && !is_footer_line(line)
 }
 
 fn is_footer_line(line: &str) -> bool {
@@ -226,6 +236,13 @@ fn is_trailer_block(lines: &[&str]) -> bool {
         can_fold = KNOWN_FOOTER.is_match(line) || TRAILER.is_match(line);
         can_fold
     })
+}
+
+/// Return whether Git finds trailers in a closing paragraph that also holds
+/// other lines.
+fn is_mixed_trailer_block(lines: &[&str]) -> bool {
+    let trailers = lines.iter().filter(|line| TRAILER.is_match(line)).count();
+    lines.iter().any(|line| GIT_TRAILER.is_match(line)) && trailers * 4 >= lines.len()
 }
 
 #[cfg(test)]
@@ -250,6 +267,7 @@ mod tests {
             "Merge commit 'HEAD~2'",
             "Merge commit 'abc' as 'vendor/lib'",
             "Merge HEAD of ../other",
+            "Merge HEAD, branch 'a' of ../my other",
             "Merge https://example.com/repo",
             "Merge ../other into topic",
             "Merge git@example.com:org/repo",
@@ -271,6 +289,11 @@ mod tests {
             "Merge client/server code",
             "Merge note: this is not generated",
             "Merge pull request handling",
+            "Merge pull request #42 until the build is green",
+            "Merge branch 'x' into one big function.",
+            "Merge src/a.rs into src/b.rs because it is small.",
+            "Merge /login and /signup flows",
+            "Merge HEAD",
             "Merge\u{2003}branch 'main'",
             "Merged branch 'topic'",
             "merge branch 'topic'",
@@ -299,6 +322,7 @@ mod tests {
         for line in [
             prose.to_owned(),
             format!("{prose} {short_url}"),
+            format!("[{prose}] {short_url}"),
             format!("{prose} {long_url}"),
             format!("See {nearly_long_url}"),
             format!("{long_url} {long_url}"),
@@ -325,6 +349,7 @@ mod tests {
             "Resolves:#12",
             "Change-Id : I123",
             "Closes #12",
+            "Closes #12, #13, fixes #14",
             "BREAKING CHANGE: the old flow is gone",
             "Reviewed-by: A <a@example.com>\nLink: https://example.com/1",
             "(cherry picked from commit 0123456789)",
@@ -344,6 +369,7 @@ mod tests {
             "Note: this is prose\n\nand so is this",
             "Resolves: #12\nand more prose",
             "Two words: not a token",
+            "Issue #12 broke it",
             "Prose first\nResolves: #12",
         ] {
             assert_eq!(kinds(body)[0], BlockKind::Prose, "{body}");
@@ -353,7 +379,7 @@ mod tests {
     #[test]
     fn indented_paragraphs_are_not_prose() {
         assert_eq!(
-            kinds("Run this\n\n    cargo test\n    cargo doc\n\n- an item\n\nDone"),
+            kinds("Run this\n\n    cargo test\n    cargo doc\n\n- an item\n\n One space"),
             [
                 BlockKind::Prose,
                 BlockKind::Indented,

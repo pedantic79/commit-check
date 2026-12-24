@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use commit_check::cleanup::{Cleanup, CommentPrefix};
 use gix::ObjectId;
+use gix::bstr::BStr;
 use gix::revision::plumbing::Spec;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
@@ -55,6 +56,12 @@ impl Repo {
     /// Return whether the next commit concludes a merge.
     pub fn is_merging(&self) -> bool {
         self.inner.git_dir().join("MERGE_HEAD").exists()
+    }
+
+    /// Decode a message that Git has not stored yet.
+    pub fn decode_message(&self, message: &[u8]) -> String {
+        let encoding = self.inner.config_snapshot().string("i18n.commitEncoding");
+        decode(message, encoding.as_ref().map(|label| label.as_ref()))
     }
 
     /// Return how Git is configured to clean up a message from an editor.
@@ -134,12 +141,18 @@ impl Repo {
 
     fn select_by_parents(&self, base: &str, suffix: ParentSuffix) -> Result<Vec<ObjectId>> {
         let id = self.peel(self.inner.rev_parse_single(base)?.detach())?;
-        let parents: Vec<ObjectId> = self
+
+        // A shallow clone lacks the parents of the commits at its boundary.
+        let is_boundary = self
             .inner
-            .find_commit(id)?
-            .parent_ids()
-            .map(gix::Id::detach)
-            .collect();
+            .shallow_commits()?
+            .is_some_and(|commits| commits.contains(&id));
+        let parents: Vec<ObjectId> = if is_boundary {
+            Vec::new()
+        } else {
+            let commit = self.inner.find_commit(id)?;
+            commit.parent_ids().map(gix::Id::detach).collect()
+        };
 
         match suffix {
             ParentSuffix::OnlyParents => self.walk(parents, []),
@@ -156,6 +169,12 @@ impl Repo {
 
     /// Return the commits on branches, tags and remote branches.
     pub fn all_commits(&self) -> Result<Vec<ObjectId>> {
+        // `gix` finds no references in other formats, and reports no error.
+        let storage = self.inner.config_snapshot().string("extensions.refStorage");
+        if let Some(storage) = storage.filter(|storage| *storage != "files") {
+            bail!("the repository stores references as '{storage}', which is not supported");
+        }
+
         let references = self.inner.references()?;
         let groups = [
             references.local_branches()?,
@@ -168,15 +187,16 @@ impl Repo {
             let mut reference = reference?;
             let name = reference.name().as_bstr().to_string();
 
-            // A remote's HEAD can outlive the branch it points to.
-            if matches!(reference.follow(), Some(Err(_))) {
-                continue;
-            }
+            let is_symbolic = reference.target().try_id().is_none();
 
-            let object = reference
-                .peel_to_id()
-                .and_then(|id| id.object())
-                .with_context(|| format!("cannot resolve '{name}'"))?;
+            let object = match reference.peel_to_id().and_then(|id| id.object()) {
+                Ok(object) => object,
+                // A remote's HEAD can outlive the branch it points to.
+                Err(error) if is_symbolic && error.classify().is_not_found() => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot resolve '{name}'"));
+                }
+            };
             // Tags can also name trees and blobs.
             if object.kind == gix::object::Kind::Commit {
                 tips.push(object.id);
@@ -191,15 +211,9 @@ impl Repo {
             .decode()
             .with_context(|| format!("cannot read commit {id}"))?;
 
-        let encoding = decoded
-            .encoding
-            .and_then(|label| encoding_rs::Encoding::for_label(label))
-            .unwrap_or(encoding_rs::UTF_8);
-        let (message, _) = encoding.decode_without_bom_handling(decoded.message);
-
         Ok(Commit {
             id: id.to_string(),
-            message: message.into_owned(),
+            message: decode(decoded.message, decoded.encoding),
             is_merge: decoded.parents.len() > 1,
         })
     }
@@ -226,6 +240,14 @@ impl Repo {
         }
         Ok(object.id)
     }
+}
+
+/// Decode a message from the encoding Git calls `label`, or from UTF-8.
+fn decode(message: &[u8], label: Option<&BStr>) -> String {
+    let encoding = label
+        .and_then(|label| encoding_rs::Encoding::for_label(label))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode_without_bom_handling(message).0.into_owned()
 }
 
 /// A suffix that selects commits by the parents of the one it follows.

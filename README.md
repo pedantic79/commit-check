@@ -13,7 +13,8 @@ cargo install --path .
 ```
 
 Git does not have to be installed, because the tool reads repositories itself.
-SHA-256 repositories are not supported.
+It does not support SHA-256 repositories, and it cannot select commits in
+repositories that store references as reftables.
 
 ## Usage
 
@@ -28,8 +29,9 @@ commit-check rules            # print the active rules
 ```
 
 Ranges can be written as `A..B`, `A...B`, `^A`, `A^@`, `A^!` or `A^-`, and
-select the same commits as `git rev-list`. To check a branch called `hook` or
-`rules`, write `refs/heads/hook`.
+select the same commits as `git rev-list`. `@{upstream}` works only when the
+upstream is on a remote, not when it is a local branch. To check a branch called
+`hook` or `rules`, write `refs/heads/hook`.
 
 `--file` and `--stdin` also work outside a repository. They check the message
 as it is, like `git commit -F` with `--cleanup=verbatim`, so lines that start
@@ -68,8 +70,14 @@ the same cleanup first. It follows `commit.cleanup`, `core.commentChar` and
 Comment lines are dropped only when Git will drop them: with `git commit -m` or
 `-F`, a line such as `#123 is fixed` stays in the message and is checked.
 
-Git does not tell hooks about its command line. The hook therefore misses
-`--cleanup=<mode>` and settings passed with `git -c`.
+Git does not tell hooks about its command line, which has these consequences:
+
+- The hook misses `--cleanup=<mode>` and settings passed with `git -c`.
+- `git commit --amend` on a merge checks the message, so a merge with a subject
+  of your own needs `--no-verify`.
+- `GIT_EDITOR=:` looks like a commit without an editor. The hook then drops
+  comment lines only if the file contains the hint Git writes for editors,
+  which `--no-status` and `commit.status = false` leave out.
 
 ## Configuration
 
@@ -138,20 +146,22 @@ A commit with several parents always passes, and so does a message that
 concludes a merge in the hook. Elsewhere, a merge is recognised only by the
 subjects that Git and GitHub generate, such as `Merge branch 'topic' into main`
 or `Merge pull request #1 from owner/topic`. `Merge the login flows` is checked
-like any other message.
+like any other message. So is the subject of a `git pull` from a location that
+looks like a word or contains a space, such as `Merge other-checkout`.
 
 ### `body-line-length` and URLs
 
 A URL cannot be wrapped. A line may exceed the limit if a URL on it, together
-with a list marker or label before it such as `- ` or `Refs: `, is longer than
-the limit, and the rest of the line is not. A long sentence that contains a
-short URL still has to be wrapped.
+with a list marker or label before it such as `- `, `Refs: ` or `[1] `, is longer
+than the limit, and the rest of the line is not. A long sentence that contains
+a short URL still has to be wrapped.
 
 ### `paragraph-break`
 
 This rule reports a line that ends a sentence and is followed by more prose,
 although the next word would have fit on the line. The lines are either two
-paragraphs without a blank line or one paragraph that needs reflowing.
+paragraphs without a blank line or one paragraph that needs reflowing. Lists,
+footers and indented blocks are not prose.
 
 ### `loose-lines`
 
@@ -170,14 +180,18 @@ Remove the old page
 
 They are list items without markers, which is also what several `-m` options
 produce. One or two short paragraphs pass, and so do full sentences. A list, an
-indented code block, a footer or a longer paragraph ends the row, so prose
-around a code block passes.
+indented block, a footer or a longer paragraph ends the row, so prose around a
+code block passes. A block is indented if each line starts with a tab or at
+least two spaces.
 
 ### Footers
 
 Any [Git trailer](https://git-scm.com/docs/git-interpret-trailers), such as
 `Resolves: #12`, is a footer when the message ends with paragraphs that hold
-only trailers and URLs. `Closes #12` without a colon counts too. Footers are
-not prose, so `paragraph-break` and `loose-lines` skip them. `Refs:`,
-`Closes:`, `Fixes:`, `Addresses:`, `BREAKING CHANGE:` and `...-by:` are footers
-anywhere in the body.
+only trailers and URLs. `Closes #12` without a colon counts too. As in Git, the
+last paragraph can also mix trailers with other lines if one of the trailers is
+`Signed-off-by:` or `(cherry picked from commit ...)`.
+
+Footers are not prose, so `paragraph-break` and `loose-lines` skip them.
+`Refs:`, `Closes:`, `Fixes:`, `Addresses:`, `BREAKING CHANGE:` and `...-by:` are
+footers anywhere in the body.
