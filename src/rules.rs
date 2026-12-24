@@ -315,7 +315,7 @@ impl Checker<'_> {
 
         let required = match self.config.subject.case {
             Case::Lower if first.is_ascii_uppercase() => "a lowercase",
-            Case::Upper if first.is_ascii_lowercase() => "an uppercase",
+            Case::Upper if first.is_lowercase() => "an uppercase",
             _ => return,
         };
         self.report(

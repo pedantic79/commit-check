@@ -96,6 +96,11 @@ fn settings_change_the_rules() {
         ("[subject]\ncase = 'upper'", "feat: Add x", None),
         (
             "[subject]\ncase = 'upper'",
+            "feat: écrire x",
+            Some("subject-case"),
+        ),
+        (
+            "[subject]\ncase = 'upper'",
             "feat: add x",
             Some("subject-case"),
         ),

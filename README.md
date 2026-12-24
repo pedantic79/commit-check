@@ -29,10 +29,12 @@ commit-check rules            # print the active rules
 ```
 
 Ranges can be written as `A..B`, `A...B`, `^A`, `A^@`, `A^!` or `A^-`, and
-select the same commits as `git rev-list`. `@{upstream}` works only when the
-upstream is on a remote, not when it is a local branch. `:/<text>` does not
-search a detached `HEAD`, but `HEAD^{/<text>}` does. To check a branch called
-`hook`, `rules` or `help`, write `refs/heads/hook`.
+select the same commits as `git rev-list`, unless commit dates are badly out of
+order. `@{upstream}` works only when the upstream is on a remote, not when it is
+a local branch. `:/<text>` does not search a detached `HEAD`, but
+`HEAD^{/<text>}` does. In both, `.` does not match a line break unless the text
+starts with `(?s)`. To check a branch called `hook`, `rules` or `help`, write
+`refs/heads/<branch>`.
 
 `--file` and `--stdin` also work outside a repository. They check the message
 as it is, like `git commit -F` with `--cleanup=verbatim`, so lines that start

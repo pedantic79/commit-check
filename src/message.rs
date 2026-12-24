@@ -52,8 +52,8 @@ pattern!(MERGE_SUBJECT, {
     // Branches can contain quotes, and revisions such as `:/some text` spaces.
     const NAME: &str = r"(?:'\S+?'|'[^']+')(?: \(early part\))?";
     const KIND: &str = "(?:(?:remote-tracking )?branch(?:es)?|tags?|commits?)";
-    // Only a local path can contain spaces.
-    const LOCATION: &str = r"(?:\S+|\.{0,2}/.*?)\s*";
+    // Only a local path or a `file:` URL can contain spaces.
+    const LOCATION: &str = r"(?:\S+|(?:file:|[^\s:]*/).*?)\s*";
 
     let names = format!("{KIND} {NAME}(?:(?:, | and ){NAME})*");
     let names = format!("(?:HEAD, )?{names}(?:, {names})*(?: of {LOCATION})?");
@@ -290,6 +290,8 @@ mod tests {
             "Merge commit 'abc' as 'vendor/lib'",
             "Merge HEAD of ../other",
             "Merge HEAD, branch 'a' of ../my other",
+            "Merge branch 'main' of vendor/other repo",
+            "Merge branch 'main' of file:///srv/other repo",
             "Merge https://example.com/repo",
             "Merge ../other into topic",
             "Merge git@example.com:org/repo",
