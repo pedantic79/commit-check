@@ -30,8 +30,9 @@ commit-check rules            # print the active rules
 
 Ranges can be written as `A..B`, `A...B`, `^A`, `A^@`, `A^!` or `A^-`, and
 select the same commits as `git rev-list`. `@{upstream}` works only when the
-upstream is on a remote, not when it is a local branch. To check a branch called
-`hook` or `rules`, write `refs/heads/hook`.
+upstream is on a remote, not when it is a local branch. `:/<text>` does not
+search a detached `HEAD`, but `HEAD^{/<text>}` does. To check a branch called
+`hook`, `rules` or `help`, write `refs/heads/hook`.
 
 `--file` and `--stdin` also work outside a repository. They check the message
 as it is, like `git commit -F` with `--cleanup=verbatim`, so lines that start
@@ -76,6 +77,9 @@ Git does not tell hooks about its command line, which has these consequences:
 - The hook misses `--cleanup=<mode>` and settings passed with `git -c`.
 - `git commit --amend` on a merge checks the message, so a merge with a subject
   of your own needs `--no-verify`.
+- After a conflict, `git commit --no-edit` looks like
+  `git cherry-pick --continue`. The hook then drops comment lines, although Git
+  keeps them.
 - `GIT_EDITOR=:` looks like a commit without an editor. The hook then drops
   comment lines only if the file contains the hint Git writes for editors,
   which `--no-status` and `commit.status = false` leave out.

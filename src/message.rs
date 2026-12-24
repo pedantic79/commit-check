@@ -52,7 +52,8 @@ pattern!(MERGE_SUBJECT, {
     // Branches can contain quotes, and revisions such as `:/some text` spaces.
     const NAME: &str = r"(?:'\S+?'|'[^']+')(?: \(early part\))?";
     const KIND: &str = "(?:(?:remote-tracking )?branch(?:es)?|tags?|commits?)";
-    const LOCATION: &str = r"(?:\S+|\S*[:/].*?)";
+    // Only a local path can contain spaces.
+    const LOCATION: &str = r"(?:\S+|\.{0,2}/.*?)\s*";
 
     let names = format!("{KIND} {NAME}(?:(?:, | and ){NAME})*");
     let names = format!("(?:HEAD, )?{names}(?:, {names})*(?: of {LOCATION})?");
@@ -315,6 +316,7 @@ mod tests {
             "Merge src/a.rs into src/b.rs because it is small.",
             "Merge /login and /signup flows",
             "Merge HEAD",
+            "Merge branch 'x' of https://example.com/project and update tests",
             "Merge HEAD of the queue into the pool",
             "Merge branch 'x' of the old flow because it is ready",
             "Merge commit 'a' and fix 'b'",

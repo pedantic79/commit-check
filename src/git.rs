@@ -159,7 +159,7 @@ impl Repo {
             |tip| -> Result<HashSet<ObjectId>> { Ok(self.walk([tip], [])?.into_iter().collect()) };
         let selected = &reachable(left)? ^ &reachable(right)?;
 
-        // Walk both sides together to get the order Git uses.
+        // Walk both sides together to get the newest commits first.
         self.inner
             .rev_walk([left, right])
             .sorting(NEWEST_FIRST)

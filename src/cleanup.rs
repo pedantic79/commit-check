@@ -8,8 +8,8 @@ const SCISSORS: &str = " ------------------------ >8 ------------------------";
 const AUTO_PREFIXES: [&str; 10] = ["#", ";", "@", "!", "$", "%", "^", "&", "|", ":"];
 
 /// The quotation marks around the prefix in Git's hint and its translations.
-const QUOTES: [char; 13] = [
-    '\'', '"', '‘', '’', '‚', '“', '”', '„', '«', '»', '‹', '「', '」',
+const QUOTES: [char; 12] = [
+    '\'', '"', '‘', '’', '‚', '“', '”', '„', '«', '»', '「', '」',
 ];
 
 /// How Git is configured to clean up a message.
@@ -61,9 +61,17 @@ pub fn clean(raw: &str, settings: &Settings, may_have_editor: bool) -> String {
     };
     let used_editor = may_have_editor || has_git_comments(raw, prefix);
 
+    // `git cherry-pick --continue` and `git revert --continue` commit without
+    // an editor, but always strip comments.
+    let mode = if !may_have_editor && has_conflict_list(raw, prefix) {
+        Mode::Strip
+    } else {
+        settings.mode
+    };
+
     // `git commit --verbose` cuts too, but shows only in what Git wrote.
     let is_cut = settings.verbose
-        || (settings.mode == Mode::Scissors && used_editor)
+        || (mode == Mode::Scissors && used_editor)
         || has_git_cut_line(raw, prefix);
     let message = if is_cut {
         before_cut_line(raw, prefix)
@@ -71,7 +79,7 @@ pub fn clean(raw: &str, settings: &Settings, may_have_editor: bool) -> String {
         raw
     };
 
-    match (settings.mode, used_editor) {
+    match (mode, used_editor) {
         (Mode::Verbatim, _) => message.to_owned(),
         (Mode::Strip, _) | (Mode::Default, true) => strip_space(message, Some(prefix)),
         (Mode::Whitespace | Mode::Scissors, _) | (Mode::Default, false) => {
@@ -98,6 +106,12 @@ fn has_git_comments(raw: &str, prefix: &str) -> bool {
 
     has_git_cut_line(raw, prefix)
         || (comments().any(|comment| quotes(comment, prefix)) && comments().any(str::is_empty))
+}
+
+/// Return whether the file holds the comment in which Git lists the files that
+/// had conflicts. Git does not translate it.
+fn has_conflict_list(raw: &str, prefix: &str) -> bool {
+    raw.contains(&format!("\n{prefix} Conflicts:\n{prefix}\t"))
 }
 
 fn quotes(comment: &str, prefix: &str) -> bool {

@@ -174,6 +174,31 @@ fn any_message_can_conclude_a_merge() {
 }
 
 #[test]
+fn the_list_of_conflicts_is_not_checked() {
+    let sandbox = repo_with_hook("");
+    let path = format!("{}.txt", "a".repeat(80));
+    let commit_path = |content: &str, message: &str| {
+        sandbox.write(&path, content);
+        sandbox.git(&["add", "."]);
+        sandbox.git(&["commit", "--quiet", "-m", message]);
+    };
+    commit_path("base", "feat: add x");
+    sandbox.git(&["checkout", "--quiet", "-b", "topic"]);
+    commit_path("topic", "fix: change x");
+    sandbox.git(&["checkout", "--quiet", "main"]);
+    commit_path("main", "feat: change x");
+
+    let conflict = sandbox.try_git(&["cherry-pick", "topic"], &[]);
+    assert_ne!(conflict.code, 0, "{conflict:?}");
+    sandbox.write(&path, "resolved");
+    sandbox.git(&["add", "."]);
+    let run = sandbox.try_git(&["cherry-pick", "--continue"], &[]);
+
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(last_message(&sandbox), "fix: change x");
+}
+
+#[test]
 fn hooks_in_linked_worktrees_use_the_config_at_their_root() {
     let sandbox = repo_with_hook("");
     sandbox.git(&["worktree", "add", "--quiet", "linked"]);
