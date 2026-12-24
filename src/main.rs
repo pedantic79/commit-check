@@ -150,8 +150,8 @@ fn check_hook(file: &Path, repo: Option<&Repo>, config: &Config) -> Result<Check
 
     // Git tells the hook that it did not launch an editor with this value.
     let may_have_editor = std::env::var_os("GIT_EDITOR").is_none_or(|editor| editor != ":");
-    let (cleanup, prefix) = repo.map(Repo::message_cleanup).unwrap_or_default();
-    let message = cleanup::clean(&raw, cleanup, &prefix, may_have_editor);
+    let settings = repo.map(Repo::message_cleanup).unwrap_or_default();
+    let message = cleanup::clean(&raw, &settings, may_have_editor);
 
     let is_merge = repo.is_some_and(Repo::is_merging);
     Ok(Checked::new("HOOK", &message, is_merge, config))

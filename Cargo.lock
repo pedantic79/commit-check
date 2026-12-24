@@ -385,6 +385,7 @@ dependencies = [
  "gix-worktree-stream",
  "gix-zlib",
  "nonempty",
+ "regex",
  "smallvec",
 ]
 

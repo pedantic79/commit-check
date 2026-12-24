@@ -49,18 +49,24 @@ pattern!(
 // `git merge` and `git pull` build the title in `fmt-merge-msg`: quoted names
 // grouped by kind, `; ` between repositories, and the target branch.
 pattern!(MERGE_SUBJECT, {
-    const NAME: &str = r"'.+?'(?: \(early part\))?";
+    // Branches can contain quotes, and revisions such as `:/some text` spaces.
+    const NAME: &str = r"(?:'\S+?'|'[^']+')(?: \(early part\))?";
     const KIND: &str = "(?:(?:remote-tracking )?branch(?:es)?|tags?|commits?)";
+    const LOCATION: &str = r"(?:\S+|\S*[:/].*?)";
 
     let names = format!("{KIND} {NAME}(?:(?:, | and ){NAME})*");
-    let source = format!("(?:HEAD of .+?|(?:HEAD, )?{names}(?:, {names})*(?: of .+?)?)");
-    format!("^Merge {source}(?:; {source})*(?: into \\S+| as '.+')?$")
+    let names = format!("(?:HEAD, )?{names}(?:, {names})*(?: of {LOCATION})?");
+    let source = format!("(?:HEAD of {LOCATION}|{names})");
+    format!(r"^Merge {source}(?:; {source})*(?: into \S+| as '[^']+')?$")
 });
 
 // `git pull <location>` without a branch names only the location. A location
 // without a slash or a colon, or with a space, looks like prose.
 pattern!(MERGE_LOCATION, r"^Merge \S*[:/]\S+(?: into \S+)?$");
-pattern!(MERGE_PULL_REQUEST, r"^Merge pull request #[0-9]+ from \S+$");
+pattern!(
+    MERGE_PULL_REQUEST,
+    r"^Merge pull request #[0-9]+ from \S+/\S+$"
+);
 
 pattern!(AUTOSQUASH_SUBJECT, r"^(?:fixup|squash|amend)! ");
 pattern!(REVERT_SUBJECT, r#"^(?:Revert|Reapply) ".+"$"#);
@@ -167,9 +173,11 @@ impl Body {
             };
 
             if index < trailers_start && kind != BlockKind::Indented {
-                let has_trailers = index == last && is_mixed_trailer_block(block);
-                for (is_prose, line) in is_prose[range.clone()].iter_mut().zip(block) {
-                    *is_prose = is_prose_line(line) && !(has_trailers && TRAILER.is_match(line));
+                let trailers = trailer_lines(block);
+                let has_trailers = index == last && is_mixed_trailer_block(block, &trailers);
+                for (offset, line) in block.iter().enumerate() {
+                    is_prose[range.start + offset] =
+                        is_prose_line(line) && !(has_trailers && trailers[offset]);
                 }
             }
             blocks.push(Block { kind, lines: range });
@@ -199,15 +207,14 @@ fn paragraphs(lines: &[&str]) -> Vec<Range<usize>> {
 }
 
 fn block_kind(lines: &[&str]) -> BlockKind {
-    if LIST_ITEM.is_match(lines[0]) {
+    let is_indented = |line: &&str| line.starts_with('\t') || line.starts_with("  ");
+
+    if lines.iter().all(is_indented) {
+        BlockKind::Indented
+    } else if LIST_ITEM.is_match(lines[0]) {
         BlockKind::List
     } else if is_footer_line(lines[0]) {
         BlockKind::Footer
-    } else if lines
-        .iter()
-        .all(|line| line.starts_with('\t') || line.starts_with("  "))
-    {
-        BlockKind::Indented
     } else {
         BlockKind::Prose
     }
@@ -221,28 +228,40 @@ fn is_footer_line(line: &str) -> bool {
     KNOWN_FOOTER.is_match(line) || URL_LINE.is_match(line)
 }
 
-/// Return whether a paragraph holds only trailers and URLs. The value of a
-/// trailer can continue on indented lines.
-fn is_trailer_block(lines: &[&str]) -> bool {
-    let mut can_fold = false;
-    lines.iter().all(|line| {
-        if URL_LINE.is_match(line) {
-            return true;
-        }
-        if line.starts_with([' ', '\t']) {
-            return can_fold;
-        }
+/// Say for each line whether it belongs to a trailer, whose value can continue
+/// on indented lines.
+fn trailer_lines(lines: &[&str]) -> Vec<bool> {
+    let mut is_trailer = false;
+    lines
+        .iter()
+        .map(|line| {
+            if !line.starts_with([' ', '\t']) {
+                is_trailer = !URL_LINE.is_match(line)
+                    && (KNOWN_FOOTER.is_match(line) || TRAILER.is_match(line));
+            }
+            is_trailer
+        })
+        .collect()
+}
 
-        can_fold = KNOWN_FOOTER.is_match(line) || TRAILER.is_match(line);
-        can_fold
-    })
+/// Return whether a paragraph holds only trailers and URLs.
+fn is_trailer_block(lines: &[&str]) -> bool {
+    trailer_lines(lines)
+        .iter()
+        .zip(lines)
+        .all(|(is_trailer, line)| *is_trailer || URL_LINE.is_match(line))
 }
 
 /// Return whether Git finds trailers in a closing paragraph that also holds
 /// other lines.
-fn is_mixed_trailer_block(lines: &[&str]) -> bool {
-    let trailers = lines.iter().filter(|line| TRAILER.is_match(line)).count();
-    lines.iter().any(|line| GIT_TRAILER.is_match(line)) && trailers * 4 >= lines.len()
+fn is_mixed_trailer_block(lines: &[&str], trailer_lines: &[bool]) -> bool {
+    let others = trailer_lines.iter().filter(|is_trailer| !**is_trailer);
+    let trailers = lines
+        .iter()
+        .zip(trailer_lines)
+        .filter(|(line, is_trailer)| **is_trailer && !line.starts_with([' ', '\t']));
+
+    lines.iter().any(|line| GIT_TRAILER.is_match(line)) && trailers.count() * 3 >= others.count()
 }
 
 #[cfg(test)]
@@ -257,7 +276,9 @@ mod tests {
             "Merge branch 'it's' (early part) into main",
             "Merge branches 'a' and 'b'",
             "Merge branches 'a', 'b' and 'c' into next",
-            "Merge branch 'a', tag 'v1' and commit 'abc'",
+            "Merge branch 'a', tag 'v1', commit 'abc'",
+            "Merge commit ':/add a thing'",
+            "Merge branch 'main' of sibling",
             "Merge branch 'main' of github.com:org/repo ",
             "Merge branches 'a' and 'b' of /srv/repo; branch 'c' of ../other",
             "Merge remote-tracking branch 'origin/main'",
@@ -294,6 +315,11 @@ mod tests {
             "Merge src/a.rs into src/b.rs because it is small.",
             "Merge /login and /signup flows",
             "Merge HEAD",
+            "Merge HEAD of the queue into the pool",
+            "Merge branch 'x' of the old flow because it is ready",
+            "Merge commit 'a' and fix 'b'",
+            "Merge tag 'v1' because we don't need 'v0'",
+            "Merge pull request #42 from memory",
             "Merge\u{2003}branch 'main'",
             "Merged branch 'topic'",
             "merge branch 'topic'",

@@ -91,7 +91,7 @@ fn hash_lines_are_checked_when_git_keeps_them() {
     // Neither a line with only `#` nor a cut line shows that Git used an editor.
     for body in [
         format!("#124 {long}"),
-        format!("#\n# {long}"),
+        format!("#### Heading\n#\n# {long}"),
         format!("# ------------------------ >8 ------------------------\n{long}"),
     ] {
         let message = format!("{kept}\n{body}");

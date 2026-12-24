@@ -65,8 +65,9 @@ The hook prints nothing when the message passes. When it fails, Git keeps your
 message in `.git/COMMIT_EDITMSG`.
 
 Git runs the hook before it cleans up the message, so `commit-check hook` does
-the same cleanup first. It follows `commit.cleanup`, `core.commentChar` and
-`core.commentString`, and ignores the diff that `git commit --verbose` adds.
+the same cleanup first. It follows `commit.cleanup`, `commit.verbose`,
+`core.commentChar` and `core.commentString`, and ignores the diff that
+`git commit --verbose` adds.
 Comment lines are dropped only when Git will drop them: with `git commit -m` or
 `-F`, a line such as `#123 is fixed` stays in the message and is checked.
 
@@ -142,12 +143,15 @@ Lengths are counted in characters, not bytes.
 
 ### Merges
 
-A commit with several parents always passes, and so does a message that
-concludes a merge in the hook. Elsewhere, a merge is recognised only by the
-subjects that Git and GitHub generate, such as `Merge branch 'topic' into main`
-or `Merge pull request #1 from owner/topic`. `Merge the login flows` is checked
-like any other message. So is the subject of a `git pull` from a location that
-looks like a word or contains a space, such as `Merge other-checkout`.
+A commit with several parents passes unless its message is empty, and so does a
+message that concludes a merge in the hook. Elsewhere, a merge is recognised
+only by the subjects that Git and GitHub generate, such as
+`Merge branch 'topic' into main` or `Merge pull request #1 from owner/topic`.
+`Merge the login flows` is checked like any other message.
+
+A `git pull` that names only a location gives a subject such as
+`Merge ../other`. With `--file` and `--stdin`, it is recognised only if the
+location contains a slash or a colon, and no spaces.
 
 ### `body-line-length` and URLs
 
@@ -160,8 +164,8 @@ a short URL still has to be wrapped.
 
 This rule reports a line that ends a sentence and is followed by more prose,
 although the next word would have fit on the line. The lines are either two
-paragraphs without a blank line or one paragraph that needs reflowing. Lists,
-footers and indented blocks are not prose.
+paragraphs without a blank line or one paragraph that needs reflowing. Footers,
+indented blocks and lines that start a list item are not prose.
 
 ### `loose-lines`
 

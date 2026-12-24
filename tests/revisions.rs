@@ -105,11 +105,36 @@ fn a_single_revision_selects_one_commit() {
 }
 
 #[test]
+fn revisions_can_search_messages_with_a_regular_expression() {
+    let sandbox = Sandbox::with_repo();
+    for (time, message) in (1..).zip(["fix: a parser", "docs: fix: a.b", "fix: axb", "ci: x"]) {
+        sandbox.commit(message, time);
+    }
+
+    for revision in ["HEAD^{/a.b}", ":/a.b", "HEAD^{/^fix}", ":/^docs"] {
+        let expected = sandbox.git(&["rev-parse", revision]);
+        assert_eq!(json(&sandbox, revision).sources(), [expected], "{revision}");
+    }
+}
+
+#[test]
 fn the_boundary_of_a_shallow_clone_has_no_parents() {
     let sandbox = graph();
     let url = format!("file://{}", sandbox.dir().display());
-    sandbox.git(&["clone", "--quiet", "--depth=1", &url, "shallow"]);
+    sandbox.git(&[
+        "clone",
+        "--quiet",
+        "--depth=1",
+        "--no-single-branch",
+        &url,
+        "shallow",
+    ]);
     let shallow = sandbox.dir().join("shallow");
+
+    let range = "HEAD...origin/h";
+    let expected = sandbox.git(&["-C", "shallow", "rev-list", range]);
+    let symmetric = sandbox.check_in(&shallow, &[range, "--format", "json"]);
+    assert_eq!(symmetric.sources(), expected.lines().collect::<Vec<_>>());
 
     let parents = sandbox.check_in(&shallow, &["HEAD^@"]);
     let without_parent = sandbox.check_in(&shallow, &["HEAD^-"]);

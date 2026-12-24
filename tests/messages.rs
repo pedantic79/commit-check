@@ -239,6 +239,7 @@ fn short_paragraphs_and_code_blocks_are_accepted() {
     for body in [
         "Fix the parser\n\nUpdate the docs",
         "Run the tests\n\n    go test ./...\n    go vet ./...\n\nThen commit",
+        "Run the tests\n\n  - one\n  Done.\n  All green\n\nThen commit",
         "First point made.\n\nSecond point made.\n\nThird point made.",
         "Run the tests\n\n    cargo test\n\nThen the linter\n\n\tcargo clippy\n\nDone",
         "Two things changed:\n\n- one\n- two\n\nBoth are safe\n\nBoth are tested",
@@ -277,7 +278,8 @@ fn any_git_trailer_is_a_footer() {
     assert!(violations(&with_body(trailers)).is_empty());
 
     // Git also finds trailers after prose, if it wrote one of them itself.
-    let mixed = "Free-form note.\nTested-on: Linux\nSigned-off-by: A <a@example.com>";
+    let mixed = "Free-form note.\nTested-on: Linux.\n  Also macOS.\n  And BSD.\n\
+                 Signed-off-by: A <a@example.com>";
     assert!(violations(&with_body(mixed)).is_empty());
 }
 

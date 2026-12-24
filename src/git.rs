@@ -1,15 +1,17 @@
 //! All access to Git repositories. No other module uses `gix`.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use commit_check::cleanup::{Cleanup, CommentPrefix};
+use commit_check::cleanup::{self, CommentPrefix, Mode};
 use gix::ObjectId;
 use gix::bstr::BStr;
 use gix::revision::plumbing::Spec;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
+const NEWEST_FIRST: Sorting = Sorting::ByCommitTime(CommitTimeOrder::NewestFirst);
 const OBJECT_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 pub struct Repo {
@@ -65,18 +67,25 @@ impl Repo {
     }
 
     /// Return how Git is configured to clean up a message from an editor.
-    pub fn message_cleanup(&self) -> (Cleanup, CommentPrefix) {
+    pub fn message_cleanup(&self) -> cleanup::Settings {
         let config = self.inner.config_snapshot();
-        let cleanup = match config.string("commit.cleanup") {
+        let mode = match config.string("commit.cleanup") {
             Some(mode) => match mode.as_slice() {
-                b"verbatim" => Cleanup::Verbatim,
-                b"whitespace" => Cleanup::Whitespace,
-                b"strip" => Cleanup::Strip,
-                b"scissors" => Cleanup::Scissors,
-                _ => Cleanup::Default,
+                b"verbatim" => Mode::Verbatim,
+                b"whitespace" => Mode::Whitespace,
+                b"strip" => Mode::Strip,
+                b"scissors" => Mode::Scissors,
+                _ => Mode::Default,
             },
-            None => Cleanup::Default,
+            None => Mode::Default,
         };
+
+        // A boolean, or a level of detail.
+        let verbose = config
+            .integer("commit.verbose")
+            .map(|level| level > 0)
+            .or_else(|| config.boolean("commit.verbose"))
+            .unwrap_or(false);
 
         // Both keys set the same value, so the last one in any file wins.
         let prefix = config
@@ -103,7 +112,11 @@ impl Repo {
             Some(value) => CommentPrefix::Fixed(value),
             None => CommentPrefix::default(),
         };
-        (cleanup, prefix)
+        cleanup::Settings {
+            mode,
+            prefix,
+            verbose,
+        }
     }
 
     /// Return the commits a revision or range names, newest first.
@@ -128,15 +141,31 @@ impl Repo {
             }
             Spec::Range { from, to } => self.walk([self.peel(to)?], [self.peel(from)?]),
             Spec::Merge { theirs, ours } => {
-                let tips = [self.peel(theirs)?, self.peel(ours)?];
-                let bases = self.inner.merge_bases_many(tips[0], &tips[1..])?;
-                self.walk(tips, bases.into_iter().map(gix::Id::detach))
+                self.symmetric_difference(self.peel(theirs)?, self.peel(ours)?)
             }
             // `split_parent_suffix` takes the suffixes that produce these.
             Spec::IncludeOnlyParents(_) | Spec::ExcludeParents(_) => {
                 bail!("unsupported combination of revisions")
             }
         }
+    }
+
+    /// Return the commits reachable from only one of two commits.
+    ///
+    /// This walks both histories completely. Merge bases would be faster, but
+    /// `gix` looks for them beyond the boundary of a shallow clone.
+    fn symmetric_difference(&self, left: ObjectId, right: ObjectId) -> Result<Vec<ObjectId>> {
+        let reachable =
+            |tip| -> Result<HashSet<ObjectId>> { Ok(self.walk([tip], [])?.into_iter().collect()) };
+        let selected = &reachable(left)? ^ &reachable(right)?;
+
+        // Walk both sides together to get the order Git uses.
+        self.inner
+            .rev_walk([left, right])
+            .sorting(NEWEST_FIRST)
+            .selected(|id| selected.contains(id))?
+            .map(|info| Ok(info?.id))
+            .collect()
     }
 
     fn select_by_parents(&self, base: &str, suffix: ParentSuffix) -> Result<Vec<ObjectId>> {
@@ -225,7 +254,7 @@ impl Repo {
     ) -> Result<Vec<ObjectId>> {
         self.inner
             .rev_walk(tips)
-            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+            .sorting(NEWEST_FIRST)
             .with_hidden(hidden)
             .all()?
             .map(|info| Ok(info?.id))
