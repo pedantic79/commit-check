@@ -76,7 +76,7 @@ impl Rule {
             Self::SubjectFormat => {
                 "The subject line is `<type>[(scope)][!]: <description>`.".into()
             }
-            Self::SubjectType => format!("The type is one of: {}.", config.types.join(", ")),
+            Self::SubjectType => describe_types(config),
             Self::SubjectScope => format!(
                 "The scope, if there is one, is one of: {}.",
                 config.scopes.join(", ")
@@ -118,6 +118,24 @@ impl fmt::Display for Rule {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.serialize(formatter)
     }
+}
+
+/// List the types on one line, or one per line if any has a description.
+fn describe_types(config: &Config) -> String {
+    if config.types.iter().all(|item| item.description.is_none()) {
+        return format!("The type is one of: {}.", config.type_names());
+    }
+
+    let mut text = String::from("The type is one of:");
+    for item in &config.types {
+        text.push_str("\n  - ");
+        text.push_str(&item.name);
+        if let Some(description) = &item.description {
+            text.push_str(": ");
+            text.push_str(description);
+        }
+    }
+    text
 }
 
 fn rejected_case(case: Case) -> &'static str {
@@ -260,13 +278,13 @@ impl Checker<'_> {
     fn check_type_and_scope(&mut self, commit_type: &str, scope: Option<&str>) {
         let Config { types, scopes, .. } = self.config;
 
-        if !types.iter().any(|allowed| allowed == commit_type) {
+        if !types.iter().any(|allowed| allowed.name == commit_type) {
             self.report(
                 Rule::SubjectType,
                 1,
                 format!(
                     "Commit type '{commit_type}' is invalid. Must be one of: {}",
-                    types.join(", ")
+                    self.config.type_names()
                 ),
             );
         }

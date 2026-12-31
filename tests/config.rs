@@ -148,6 +148,39 @@ fn settings_change_the_rules() {
 }
 
 #[test]
+fn types_can_be_a_table_of_descriptions() {
+    let sandbox = Sandbox::new();
+    sandbox.write_user_config(
+        "scopes = ['api']\n\
+         [types]\nwip = 'Unfinished work'\nfeat = ''\ndeps = ''\n",
+    );
+
+    let text = sandbox.check(&["rules"]);
+    let json = sandbox.check(&["rules", "--format", "json"]).json();
+    let failure = sandbox.check_stdin("fix: x\n", &["--stdin"]);
+
+    assert!(
+        text.stdout.contains(
+            "- subject-type: The type is one of:\n  \
+             - wip: Unfinished work\n  \
+             - feat: A new feature\n  \
+             - deps\n\
+             - subject-scope: "
+        ),
+        "{text:?}"
+    );
+    assert_eq!(
+        json["config"]["types"],
+        serde_json::json!(["wip", "feat", "deps"])
+    );
+    assert!(
+        failure.stdout.contains("Must be one of: wip, feat, deps\n"),
+        "{failure:?}"
+    );
+    assert!(rules_for(&sandbox, "wip: x\n").is_empty());
+}
+
+#[test]
 fn rules_command_prints_only_active_rules() {
     let sandbox = Sandbox::new();
     let defaults = sandbox.check(&["rules"]);
@@ -161,6 +194,7 @@ fn rules_command_prints_only_active_rules() {
     let json = sandbox.check(&["rules", "--format", "json"]).json();
 
     assert_eq!(defaults.code, 0);
+    assert!(defaults.stdout.contains("\n  - fix: A bug fix\n"));
     assert!(defaults.stdout.contains("- loose-lines: "));
     assert!(!defaults.stdout.contains("- subject-scope: "));
     assert!(!defaults.stdout.contains("Revert"));

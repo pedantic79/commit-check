@@ -119,6 +119,20 @@ exempt_urls = true            # accept lines too long only because of a URL
 # loose-lines = false
 ```
 
+To describe your own types, make `types` a table instead of a list:
+
+```toml
+[types]
+feat = "A new feature"
+fix = "A bug fix"
+wip = "Unfinished work, squashed before merge"
+```
+
+`commit-check rules` prints the descriptions. The default types have built-in
+ones, which also apply in a list or if you leave the description empty (`""`).
+Either form replaces all earlier types, so name every type you want to accept.
+Put `[types]` after `scopes`, because TOML reads the keys below it as types.
+
 With `allow_fixup`, those commits are not checked at all. With `allow_revert`,
 subjects such as `Revert "feat: add login"` and `Reapply "feat: add login"` are
 accepted, and the body is still checked.
